@@ -87,9 +87,9 @@ if (pointerGlow && !window.matchMedia('(prefers-reduced-motion: reduce)').matche
   let pointerY = 0;
   let animationFrame = 0;
 
-  const updateGlow = (event) => {
-    pointerX = event.clientX;
-    pointerY = event.clientY;
+  const setGlowPosition = (clientX, clientY) => {
+    pointerX = clientX;
+    pointerY = clientY;
     pointerGlow.classList.add('is-active');
     document.documentElement.classList.add('has-pointer-glow');
 
@@ -100,24 +100,61 @@ if (pointerGlow && !window.matchMedia('(prefers-reduced-motion: reduce)').matche
       animationFrame = 0;
     });
   };
+  const updatePointerGlow = (event) => setGlowPosition(event.clientX, event.clientY);
+  const updateTouchGlow = (event) => {
+    const touch = event.touches[0];
+    if (touch) setGlowPosition(touch.clientX, touch.clientY);
+  };
+  const finishTouchGlow = (event) => {
+    if (event.touches.length > 0) {
+      updateTouchGlow(event);
+      return;
+    }
+
+    hideGlow();
+  };
   const hideGlow = () => {
     pointerGlow.classList.remove('is-active');
     document.documentElement.classList.remove('has-pointer-glow');
   };
 
-  window.addEventListener('pointermove', updateGlow, { passive: true });
-  window.addEventListener('pointerdown', updateGlow, { passive: true });
-  window.addEventListener('pointerup', (event) => {
-    if (event.pointerType === 'touch') hideGlow();
+  window.addEventListener('pointermove', updatePointerGlow, { passive: true });
+  window.addEventListener('pointerdown', updatePointerGlow, { passive: true });
+  window.addEventListener('pointercancel', (event) => {
+    if (event.pointerType !== 'touch') hideGlow();
   });
-  window.addEventListener('pointercancel', hideGlow);
+  window.addEventListener('touchstart', updateTouchGlow, { passive: true });
+  window.addEventListener('touchmove', updateTouchGlow, { passive: true });
+  window.addEventListener('touchend', finishTouchGlow, { passive: true });
+  window.addEventListener('touchcancel', finishTouchGlow, { passive: true });
 }
 
-const autoplayVideos = Array.from(document.querySelectorAll('video[autoplay]'));
+const videos = Array.from(document.querySelectorAll('video[data-play-when-visible]'));
+const visibleVideos = new Set();
+let videoObserver = null;
+
+const isVideoInViewport = (video) => {
+  const bounds = video.getBoundingClientRect();
+  return bounds.bottom > 0 && bounds.right > 0
+    && bounds.top < window.innerHeight && bounds.left < window.innerWidth;
+};
+const isVideoVisible = (video) => videoObserver
+  ? visibleVideos.has(video)
+  : isVideoInViewport(video);
+const getVideoFallback = (video) => {
+  const container = video.closest('.hero-device, .demo-card');
+  return container && container.querySelector('.video-play-fallback');
+};
+
 const tryPlayVideo = (video, fallback) => {
+  if (!isVideoVisible(video) || document.visibilityState !== 'visible') return;
+
   video.play().then(() => {
     fallback.hidden = true;
   }).catch((error) => {
+    if (error.name === 'AbortError') return;
+    if (!isVideoVisible(video) || document.visibilityState !== 'visible') return;
+
     if (error.name === 'NotAllowedError') {
       fallback.hidden = false;
       return;
@@ -131,7 +168,7 @@ const tryPlayVideo = (video, fallback) => {
   });
 };
 
-autoplayVideos.forEach((video) => {
+videos.forEach((video) => {
   const container = video.closest('.hero-device, .demo-card');
   if (!container) return;
 
@@ -145,19 +182,62 @@ autoplayVideos.forEach((video) => {
 
   fallback.addEventListener('click', () => tryPlayVideo(video, fallback));
   video.addEventListener('playing', () => {
+    if (!isVideoVisible(video) || document.visibilityState !== 'visible') {
+      video.pause();
+      return;
+    }
+
     fallback.hidden = true;
   });
-  tryPlayVideo(video, fallback);
 });
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState !== 'visible') return;
+if ('IntersectionObserver' in window) {
+  videoObserver = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => {
+      const video = entry.target;
+      const isVisible = entry.isIntersecting && entry.intersectionRatio >= 0.25;
+      const fallback = getVideoFallback(video);
 
-  autoplayVideos.forEach((video) => {
-    if (video.paused) {
-      const container = video.closest('.hero-device, .demo-card');
-      const fallback = container && container.querySelector('.video-play-fallback');
-      if (fallback) tryPlayVideo(video, fallback);
-    }
+      if (isVisible) {
+        visibleVideos.add(video);
+        if (fallback) tryPlayVideo(video, fallback);
+        return;
+      }
+
+      visibleVideos.delete(video);
+      video.pause();
+      if (fallback) fallback.hidden = true;
+    });
+  }, { threshold: 0.25 });
+
+  videos.forEach((video) => videoObserver.observe(video));
+} else {
+  const updateVideosInViewport = () => {
+    videos.forEach((video) => {
+      const fallback = getVideoFallback(video);
+      if (isVideoInViewport(video) && fallback) {
+        tryPlayVideo(video, fallback);
+      } else {
+        video.pause();
+        if (fallback) fallback.hidden = true;
+      }
+    });
+  };
+
+  window.addEventListener('scroll', updateVideosInViewport, { passive: true });
+  window.addEventListener('resize', updateVideosInViewport);
+  updateVideosInViewport();
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') {
+    videos.forEach((video) => video.pause());
+    return;
+  }
+
+  videos.forEach((video) => {
+    if (!video.paused) return;
+    const fallback = getVideoFallback(video);
+    if (fallback && isVideoVisible(video)) tryPlayVideo(video, fallback);
   });
 });
